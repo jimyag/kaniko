@@ -61,6 +61,24 @@ RUN apt update && apt install -y ca-certificates
 # use musl busybox since it's staticly compiled on all platforms
 FROM busybox:musl AS busybox
 
+# Ubuntu 24.04 base image for full environment
+FROM ubuntu:24.04 AS kaniko-base-ubuntu
+
+# Set noninteractive installation
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Create kaniko directory with appropriate permissions
+RUN mkdir -p /kaniko && chmod 777 /kaniko
+
+# Set environment variables
+ENV HOME=/root
+ENV USER=root
+ENV PATH=/usr/local/bin:/kaniko:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+ENV SSL_CERT_DIR=/etc/ssl/certs
+
+# Set working directory
+WORKDIR /workspace
+
 FROM scratch AS kaniko-base-slim
 
 # Create kaniko directory with world write permission to allow non root run
@@ -84,6 +102,18 @@ COPY --from=builder /kaniko/.docker /kaniko/.docker
 ENV DOCKER_CONFIG=/kaniko/.docker/
 ENV DOCKER_CREDENTIAL_GCR_CONFIG=/kaniko/.config/gcloud/docker_credential_gcr_config.json
 WORKDIR /workspace
+
+# Ubuntu-based kaniko base with credential helpers
+FROM kaniko-base-ubuntu AS kaniko-base-ubuntu-full
+
+COPY --from=builder --chown=0:0 /usr/local/bin/docker-credential-gcr /kaniko/docker-credential-gcr
+COPY --from=builder --chown=0:0 /usr/local/bin/docker-credential-ecr-login /kaniko/docker-credential-ecr-login
+COPY --from=builder --chown=0:0 /usr/local/bin/docker-credential-acr-env /kaniko/docker-credential-acr-env
+
+COPY --from=builder /kaniko/.docker /kaniko/.docker
+
+ENV DOCKER_CONFIG=/kaniko/.docker/
+ENV DOCKER_CREDENTIAL_GCR_CONFIG=/kaniko/.config/gcloud/docker_credential_gcr_config.json
 
 ### FINAL STAGES ###
 
@@ -117,3 +147,31 @@ FROM kaniko-base-slim AS kaniko-slim
 COPY --from=builder /src/out/executor /kaniko/executor
 
 ENTRYPOINT ["/kaniko/executor"]
+
+### UBUNTU-BASED STAGES ###
+
+FROM kaniko-base-ubuntu-full AS kaniko-warmer-ubuntu
+
+COPY --from=builder /src/out/warmer /kaniko/warmer
+
+ENTRYPOINT ["/kaniko/warmer"]
+
+FROM kaniko-base-ubuntu-full AS kaniko-executor-ubuntu
+
+COPY --from=builder /src/out/executor /kaniko/executor
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    vim \
+    nano \
+    htop \
+    procps \
+    net-tools \
+    iputils-ping \
+    telnet \
+    dnsutils \
+    curl \
+    qemu-utils \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+ENTRYPOINT ["bash"]
